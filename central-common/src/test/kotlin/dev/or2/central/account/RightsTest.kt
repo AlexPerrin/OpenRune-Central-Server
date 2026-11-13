@@ -24,6 +24,15 @@ class RightsTest {
     }
 
     @Test
+    fun legacyModLevelTokens() {
+        assertEquals(Rights.NONE, Rights.parse("modlevel.player"))
+        assertEquals(Rights.MOD, Rights.parse("modlevel.moderator"))
+        assertEquals(Rights.ADMINISTRATOR, Rights.parse("modlevel.admin"))
+        assertEquals(Rights.ADMINISTRATOR, Rights.parse("modlevel.owner"))
+        assertEquals(Rights.MOD, Rights.fromRightsColumn("modlevel.moderator"))
+    }
+
+    @Test
     fun ordering() {
         assertTrue(Rights.ADMINISTRATOR.isAtLeast(Rights.MOD))
         assertFalse(Rights.MOD.isAtLeast(Rights.ADMINISTRATOR))

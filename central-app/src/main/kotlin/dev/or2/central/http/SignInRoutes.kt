@@ -55,7 +55,7 @@ fun Route.signInRoutes(signIn: SignInService) {
     get("/oauth2/auth") {
         val q = call.request.queryParameters
         if (q["redirect_uri"] == null) return@get call.respondText("missing redirect_uri", status = HttpStatusCode.BadRequest)
-        if (signIn.devAccount.isNotEmpty()) return@get call.redirectWithCode(signIn, signIn.devAccount, q)
+        signIn.devAccount()?.let { return@get call.redirectWithCode(signIn, it, q) }
         call.respondSignInForm(q, HttpStatusCode.OK)
     }
 
@@ -72,15 +72,20 @@ fun Route.signInRoutes(signIn: SignInService) {
         val signedIn =
             when (form["grant_type"]) {
                 "authorization_code" -> form["code"]?.let { signIn.redeemCode(it, form["code_verifier"]) }
-                "refresh_token" -> form["refresh_token"]?.let(signIn::redeemRefreshToken)?.let { SignedIn(it, null) }
+                "refresh_token" -> form["refresh_token"]?.let(signIn::refreshAccount)?.let { SignedIn(it, null) }
                 else -> null
-            } ?: return@post call.respond(HttpStatusCode.BadRequest, buildJsonObject { put("error", "invalid_grant") })
+            }
+        val accessToken = signedIn?.let { signIn.issueAccessToken(it.account) }
+        val refreshToken = signedIn?.let { signIn.issueRefreshToken(it.account) }
+        if (signedIn == null || accessToken == null || refreshToken == null) {
+            return@post call.respond(HttpStatusCode.BadRequest, buildJsonObject { put("error", "invalid_grant") })
+        }
         call.respond(
             buildJsonObject {
-                put("access_token", signIn.issueAccessToken(signedIn.account))
+                put("access_token", accessToken)
                 put("token_type", "Bearer")
-                put("expires_in", 86_400)
-                put("refresh_token", signIn.issueRefreshToken(signedIn.account))
+                put("expires_in", SignInService.ACCESS_TOKEN_TTL_SECONDS)
+                put("refresh_token", refreshToken)
                 put("id_token", signIn.idToken(call.publicBase(), form["client_id"].orEmpty(), signedIn))
                 put("scope", SCOPE)
             },

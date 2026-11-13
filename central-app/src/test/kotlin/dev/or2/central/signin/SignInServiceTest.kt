@@ -3,7 +3,16 @@ package dev.or2.central.signin
 import dev.or2.central.auth.CompositePasswordHasher
 import dev.or2.central.config.SignInConfig
 import dev.or2.central.db.repositories.AccountRepository
+import dev.or2.central.http.signInRoutes
+import io.ktor.http.formUrlEncode
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
+import io.ktor.server.routing.routing
 import java.lang.reflect.Proxy
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.sql.Connection
@@ -18,9 +27,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
 
 class SignInServiceTest {
     private val secret = Base64.getEncoder().encodeToString(ByteArray(32) { it.toByte() })
+    private val hasher = CompositePasswordHasher("bcrypt", 4)
+    private val passwordHash = hasher.hash("right")
     private val names = mapOf(1L to "tester", 2L to "admin", 3L to "abcdefghijkl")
 
     private inline fun <reified T> fake(crossinline answer: (String, Array<Any?>) -> Any?): T =
@@ -33,7 +45,12 @@ class SignInServiceTest {
                 when (method) {
                     "next" -> row != null
                     "getLong" -> row!!.key
-                    "getString" -> if (args[0] == "username") row!!.value else ""
+                    "getString" ->
+                        when (args[0]) {
+                            "username" -> row!!.value
+                            "password_hash" -> passwordHash
+                            else -> ""
+                        }
                     else -> null
                 }
             }
@@ -52,8 +69,8 @@ class SignInServiceTest {
         return AccountRepository(fake<DataSource> { _, _ -> connection })
     }
 
-    private fun service(tokenSecret: String = secret, names: Map<Long, String> = this.names) =
-        SignInService(SignInConfig(tokenSecret = tokenSecret), accounts(names), CompositePasswordHasher("bcrypt", 4))
+    private fun service(tokenSecret: String = secret, names: Map<Long, String> = this.names, devAccount: String = "") =
+        SignInService(SignInConfig(tokenSecret, devAccount), accounts(names), hasher)
 
     private fun b64(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 
@@ -158,5 +175,77 @@ class SignInServiceTest {
         assertNull(signIn.openSession(altered))
         val expired = parts[0] + "." + b64("""{"sub":"tester","exp":${epochSeconds() - 1}}""".toByteArray())
         assertNull(signIn.openSession(expired + "." + hmac(expired)))
+    }
+
+    private val http = HttpClient.newHttpClient()
+
+    private fun served(signIn: SignInService, test: (ask: (redirects: List<String>, posted: Boolean) -> HttpResponse<String>) -> Unit) {
+        val server = embeddedServer(Netty, port = 0, host = "127.0.0.1") { routing { signInRoutes(signIn) } }.start()
+        try {
+            val auth = "http://127.0.0.1:${runBlocking { server.engine.resolvedConnectors().first().port }}/oauth2/auth"
+            test { redirects, posted ->
+                val named = redirects.map { "redirect_uri" to it } + ("state" to "s1")
+                val form = (named + ("username" to "tester") + ("password" to "right")).formUrlEncode()
+                val request =
+                    if (posted) {
+                        HttpRequest.newBuilder(URI(auth))
+                            .header("Content-Type", "application/x-www-form-urlencoded")
+                            .POST(HttpRequest.BodyPublishers.ofString(form))
+                    } else {
+                        HttpRequest.newBuilder(URI(auth + "?" + named.formUrlEncode()))
+                    }
+                http.send(request.build(), HttpResponse.BodyHandlers.ofString())
+            }
+        } finally {
+            server.stop(0, 0)
+        }
+    }
+
+    private val app = "app.runelight.client:/oauth2redirect"
+    private val registered = listOf(app, "com.jagex.mobilesdk.android.osrs:/oauth2redirect", "http://127.0.0.1/cb")
+
+    private fun assertCodeSentTo(redirect: String, signIn: SignInService, answer: HttpResponse<String>) {
+        assertEquals(302, answer.statusCode())
+        val location = answer.headers().firstValue("Location").get()
+        val code = location.removePrefix("$redirect?code=").removeSuffix("&state=s1")
+        assertEquals("$redirect?code=$code&state=s1", location)
+        assertEquals(SignedIn("tester", null), signIn.redeemCode(code, null))
+    }
+
+    @Test
+    fun `a registered address gets the form, then the code`() {
+        val signIn = service()
+        served(signIn) { ask ->
+            for (redirect in registered) {
+                val form = ask(listOf(redirect), false)
+                assertEquals(200, form.statusCode())
+                assertTrue("""name="redirect_uri" value="$redirect"""" in form.body())
+                assertCodeSentTo(redirect, signIn, ask(listOf(redirect), true))
+            }
+            assertCodeSentTo(app, signIn, ask(listOf(app, "https://evil.example/cb"), true))
+        }
+        val dev = service(devAccount = "tester")
+        served(dev) { ask -> for (redirect in registered) assertCodeSentTo(redirect, dev, ask(listOf(redirect), false)) }
+    }
+
+    @Test
+    fun `any other address is refused before the form and gets no code`() {
+        val near =
+            registered.flatMap {
+                listOf("$it/", "$it?next=https://evil.example", "$it.evil.example", "$it@evil.example", "$it#", " $it", it.dropLast(1), it.uppercase(), "https://evil.example/$it")
+            }
+        val others = near + listOf("", "https://evil.example/cb", "//evil.example", "http://127.0.0.1:8080/cb", "http://localhost/cb", "https://127.0.0.1/cb", "app.runelight.client:/other")
+        for (signIn in listOf(service(), service(devAccount = "tester"))) {
+            served(signIn) { ask ->
+                for (redirects in others.map { listOf(it) } + listOf(emptyList(), listOf("https://evil.example/cb", app))) {
+                    for (posted in listOf(false, true)) {
+                        val answer = ask(redirects, posted)
+                        assertEquals(400, answer.statusCode(), "$redirects")
+                        assertTrue(answer.headers().firstValue("Location").isEmpty)
+                        assertEquals("redirect_uri is not registered", answer.body())
+                    }
+                }
+            }
+        }
     }
 }

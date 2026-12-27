@@ -2,6 +2,7 @@ package dev.or2.central.db.repositories
 
 import dev.or2.central.account.Rights
 import dev.or2.sql.OpenRuneSql
+import java.sql.PreparedStatement
 import java.sql.Timestamp
 import java.time.Instant
 import javax.sql.DataSource
@@ -16,11 +17,17 @@ data class AccountRow(
 class AccountRepository(
     private val dataSource: DataSource,
 ) {
-    fun findByUsername(username: String): AccountRow? {
-        val sql = OpenRuneSql.text("central/account/find_by_username.sql")
+    fun findByUsername(username: String): AccountRow? =
+        find("central/account/find_by_username.sql") { it.setString(1, username) }
+
+    fun findById(accountId: Long): AccountRow? =
+        find("central/account/find_by_id.sql") { it.setLong(1, accountId) }
+
+    private fun find(resource: String, bind: (PreparedStatement) -> Unit): AccountRow? {
+        val sql = OpenRuneSql.text(resource)
         return dataSource.connection.use { conn ->
             conn.prepareStatement(sql).use { ps ->
-                ps.setString(1, username)
+                bind(ps)
                 ps.executeQuery().use { rs ->
                     if (!rs.next()) return@use null
                     AccountRow(

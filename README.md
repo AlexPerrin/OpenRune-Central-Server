@@ -24,14 +24,14 @@ Central uses **two layers** merged into one effective config:
 | 1 (base) | Environment variables | Panel, Docker, shell — typical place for secrets |
 | 2 (override) | `central-config.yaml` | Overrides any key that is set in the file |
 
-When YAML changes a value that was already set in the environment, startup prints `[Config]` lines to the console.
+Blank environment variables are ignored.
 
 **Config file lookup:**
 
 1. `OPENRUNE_CONFIG` — path to your YAML file. If set, the file **must** exist; startup fails otherwise.
 2. Otherwise `./central-config.yaml`, relative to the process working directory.
 
-If no file exists at the default path, only environment variables (and built-in defaults for optional settings) apply. Note that this makes `database.host` blank, which starts an **embedded** PostgreSQL rather than connecting to your database — so if Central comes up with an empty database, check that your config file is actually being found.
+If no file exists at the default path, only environment variables (and built-in defaults for optional settings) apply. Note that `database.host` is then blank unless `OPENRUNE_DB_HOST` is set, which starts an **embedded** PostgreSQL rather than connecting to your database — so if Central comes up with an empty database, check that your config file is actually being found.
 
 Every key is defined in [`CentralConfig.kt`](central-app/src/main/kotlin/dev/or2/central/config/CentralConfig.kt) (YAML path + `@ConfigAlias` env var name). Copy [`central-config.example.yaml`](central-config.example.yaml) as a starting point.
 
@@ -153,7 +153,7 @@ Point game worlds at this Central host for world-link auth. Central does not sta
 | `openrune.http.trustProxy` | `OPENRUNE_HTTP_TRUST_PROXY` | Trust `X-Forwarded-*` from proxy/tunnel |
 | `openrune.javConfig.revision` | `OPENRUNE_JAV_CONFIG_REVISION` | Remote jav revision |
 | `openrune.javConfig.remoteUrlTemplate` | `OPENRUNE_JAV_CONFIG_URL_TEMPLATE` | Download URL (`%d` = revision) |
-| `openrune.javConfig.configProps` | `OPENRUNE_JAV_CONFIG_PROPS` | Jav config overrides (YAML map) |
+| `openrune.javConfig.configProps` | — | Jav config overrides (YAML map); `OPENRUNE_JAV_CONFIG_PROPS` is only read by the Pterodactyl config script |
 | `openrune.javConfig.refreshMinutes` | `OPENRUNE_JAV_CONFIG_REFRESH_MINUTES` | Jav cache refresh |
 | `openrune.javConfig.httpTimeoutSeconds` | `OPENRUNE_JAV_CONFIG_HTTP_TIMEOUT_SEC` | Jav fetch timeout |
 | `openrune.badWords.remoteUrl` | `OPENRUNE_BAD_WORDS_URL` | Remote bad-word list URL |

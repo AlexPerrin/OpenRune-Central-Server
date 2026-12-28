@@ -4,8 +4,12 @@ import com.sksamuel.hoplite.ConfigAlias
 import com.sksamuel.hoplite.ConfigLoaderBuilder
 import com.sksamuel.hoplite.addEnvironmentSource
 import com.sksamuel.hoplite.addPathSource
+import com.sksamuel.hoplite.sources.MapPropertySource
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.reflect.KClass
+import kotlin.reflect.full.findAnnotation
+import kotlin.reflect.full.primaryConstructor
 
 data class CentralConfig(
     @ConfigAlias("OPENRUNE_SERVER_NAME")
@@ -46,8 +50,8 @@ data class CentralConfig(
             )
         }
 
-        /** Loads [configPath] layered over the environment; the file wins on conflicts. */
-        fun load(configPath: Path, required: Boolean): CentralConfig {
+        /** Loads [configPath] layered over the `@ConfigAlias` variables in [env]; the file wins on conflicts. */
+        fun load(configPath: Path, required: Boolean, env: Map<String, String> = System.getenv()): CentralConfig {
             val builder = ConfigLoaderBuilder.default()
 
             if (Files.isRegularFile(configPath)) {
@@ -56,10 +60,33 @@ data class CentralConfig(
                 error("Config file not found or not readable: ${configPath.toAbsolutePath()}")
             }
 
+            val aliases = aliasValues(CentralConfigRoot::class, env)
+            if (aliases.isNotEmpty()) builder.addPropertySource(MapPropertySource(aliases))
+
             builder.addEnvironmentSource(useUnderscoresAsSeparator = false)
 
             return builder.build().loadConfigOrThrow<CentralConfigRoot>().openrune
         }
+
+        /**
+         * Hoplite only matches a `@ConfigAlias` against keys next to the field, so a flat variable such
+         * as `OPENRUNE_DB_HOST` never reaches `openrune.database.host`. This maps every alias that is
+         * set to its full path. Blank variables count as unset, because panels pass empty fields along.
+         */
+        private fun aliasValues(type: KClass<*>, env: Map<String, String>): Map<String, Any> =
+            buildMap {
+                for (param in type.primaryConstructor?.parameters.orEmpty()) {
+                    val name = param.name ?: continue
+                    val value = param.findAnnotation<ConfigAlias>()?.let { env[it.name] }
+                    if (!value.isNullOrBlank()) {
+                        put(name, value)
+                        continue
+                    }
+                    val nested = param.type.classifier as? KClass<*> ?: continue
+                    if (!nested.isData) continue
+                    aliasValues(nested, env).takeIf { it.isNotEmpty() }?.let { put(name, it) }
+                }
+            }
     }
 }
 
@@ -98,9 +125,11 @@ data class DatabaseConfig(
 data class JdbcConfig(
     @ConfigAlias("OPENRUNE_JDBC_URL")
     val url: String = "",
-    @ConfigAlias("OPENRUNE_DB_USER")
+    /**
+     * No env alias for [user] and [password]: `OPENRUNE_DB_USER` / `OPENRUNE_DB_PASSWORD` set the
+     * `database` ones, which apply when these are unset. Here they would win over the file.
+     */
     val user: String? = null,
-    @ConfigAlias("OPENRUNE_DB_PASSWORD")
     val password: String? = null,
 )
 

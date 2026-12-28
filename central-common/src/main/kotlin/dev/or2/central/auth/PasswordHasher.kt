@@ -20,6 +20,7 @@ class CompositePasswordHasher(
     argon2MemoryKib: Int = ARGON2_MEMORY_KIB_DEFAULT,
 ) : PasswordHasher {
     private val argon2: Argon2 by lazy { Argon2Factory.create() }
+    private val argon2id: Argon2 by lazy { Argon2Factory.create(Argon2Factory.Argon2Types.ARGON2id) }
     private val cost = bcryptCost.coerceIn(4, 31)
     private val argon2TimeCost = argon2Iterations.coerceIn(1, 100)
     private val argon2Memory = argon2MemoryKib.coerceIn(8, 524_288)
@@ -59,13 +60,14 @@ class CompositePasswordHasher(
     }
 
     private fun verifyArgon2(stored: String, plainPassword: String): Boolean {
+        val verifier = if (stored.startsWith("\$argon2id\$")) argon2id else argon2
         val pw = plainPassword.toCharArray()
         return try {
-            argon2.verify(stored, pw)
+            verifier.verify(stored, pw)
         } catch (_: IllegalArgumentException) {
             false
         } finally {
-            argon2.wipeArray(pw)
+            verifier.wipeArray(pw)
         }
     }
 

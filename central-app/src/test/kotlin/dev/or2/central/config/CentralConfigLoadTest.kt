@@ -143,9 +143,112 @@ class CentralConfigLoadTest {
     fun `missing optional file falls back to defaults`() {
         val missing = createTempDirectory("central-config-test").resolve("absent.yaml")
 
-        val config = CentralConfig.load(missing, required = false)
+        val config = CentralConfig.load(missing, required = false, env = emptyMap())
 
         assertEquals("", config.database.host)
         assertEquals(8080, config.http.port)
+    }
+
+    @Test
+    fun `environment variables apply without a file`() {
+        val missing = createTempDirectory("central-config-test").resolve("absent.yaml")
+        val env =
+            mapOf(
+                "OPENRUNE_SERVER_NAME" to "from-env",
+                "OPENRUNE_DB_HOST" to "env-host",
+                "OPENRUNE_DB_PORT" to "5433",
+                "OPENRUNE_DB_NAME" to "env_db",
+                "OPENRUNE_DB_USER" to "env-user",
+                "OPENRUNE_DB_PASSWORD" to "env-password",
+                "OPENRUNE_HTTP_TRUST_PROXY" to "true",
+                "OPENRUNE_SESSIONS_TTL_MS" to "90000",
+            )
+
+        val config = CentralConfig.load(missing, required = false, env = env)
+
+        assertEquals("from-env", config.serverName)
+        assertEquals("jdbc:postgresql://env-host:5433/env_db", config.resolvedJdbcUrl())
+        assertEquals("env-user", config.resolvedDbUser())
+        assertEquals("env-password", config.resolvedDbPassword())
+        assertTrue(config.http.trustProxy)
+        assertEquals(90_000L, config.session.ttlMs)
+    }
+
+    @Test
+    fun `jdbc url and credentials apply from the environment`() {
+        val missing = createTempDirectory("central-config-test").resolve("absent.yaml")
+        val url = "jdbc:postgresql://env-host:5432/env_db"
+        val env =
+            mapOf(
+                "OPENRUNE_JDBC_URL" to url,
+                "OPENRUNE_DB_USER" to "env-user",
+                "OPENRUNE_DB_PASSWORD" to "env-password",
+            )
+
+        val config = CentralConfig.load(missing, required = false, env = env)
+
+        assertEquals(url, config.resolvedJdbcUrl())
+        assertEquals("env-user", config.resolvedDbUser())
+        assertEquals("env-password", config.resolvedDbPassword())
+    }
+
+    @Test
+    fun `the file wins and the environment fills the keys it leaves out`() {
+        val file =
+            writeConfig(
+                """
+                openrune:
+                  serverName: from-file
+                  database:
+                    host: file-host
+                    name: file_db
+                """.trimIndent(),
+            )
+        val env =
+            mapOf(
+                "OPENRUNE_SERVER_NAME" to "from-env",
+                "OPENRUNE_DB_HOST" to "env-host",
+                "OPENRUNE_DB_PASSWORD" to "env-password",
+                "OPENRUNE_HTTP_PORT" to "9090",
+            )
+
+        val config = CentralConfig.load(file, required = true, env = env)
+
+        assertEquals("from-file", config.serverName)
+        assertEquals("jdbc:postgresql://file-host:5432/file_db", config.resolvedJdbcUrl())
+        assertEquals("env-password", config.resolvedDbPassword())
+        assertEquals(9090, config.http.port)
+    }
+
+    @Test
+    fun `database credentials in the file win over the environment with a jdbc url`() {
+        val file =
+            writeConfig(
+                """
+                openrune:
+                  jdbc:
+                    url: 'jdbc:postgresql://127.0.0.1:5432/openrune_central'
+                  database:
+                    user: file-user
+                    password: file-password
+                """.trimIndent(),
+            )
+        val env = mapOf("OPENRUNE_DB_USER" to "env-user", "OPENRUNE_DB_PASSWORD" to "env-password")
+
+        val config = CentralConfig.load(file, required = true, env = env)
+
+        assertEquals("file-user", config.resolvedDbUser())
+        assertEquals("file-password", config.resolvedDbPassword())
+    }
+
+    @Test
+    fun `blank environment variables are ignored`() {
+        val missing = createTempDirectory("central-config-test").resolve("absent.yaml")
+        val env = mapOf("OPENRUNE_DB_PORT" to "", "OPENRUNE_SERVER_NAME" to " ")
+
+        val config = CentralConfig.load(missing, required = false, env = env)
+
+        assertEquals(5432, config.database.port)
+        assertEquals("OpenRune", config.serverName)
     }
 }

@@ -32,6 +32,12 @@ fun ApplicationCall.publicBase(): String = request.origin.run { "$scheme://$serv
 
 private const val SCOPE = "openid offline gamesso.token.create"
 private val AUTH_FIELDS = listOf("redirect_uri", "state", "nonce", "code_challenge", "client_id")
+private val REGISTERED_REDIRECTS =
+    setOf(
+        "app.runelight.client:/oauth2redirect",
+        "com.jagex.mobilesdk.android.osrs:/oauth2redirect",
+        "http://127.0.0.1/cb",
+    )
 
 fun Route.signInRoutes(signIn: SignInService) {
     get("/.well-known/openid-configuration") {
@@ -54,17 +60,17 @@ fun Route.signInRoutes(signIn: SignInService) {
 
     get("/oauth2/auth") {
         val q = call.request.queryParameters
-        if (q["redirect_uri"] == null) return@get call.respondText("missing redirect_uri", status = HttpStatusCode.BadRequest)
-        signIn.devAccount()?.let { return@get call.redirectWithCode(signIn, it, q) }
+        val redirect = call.registeredRedirect(q) ?: return@get
+        signIn.devAccount()?.let { return@get call.redirectWithCode(signIn, it, redirect, q) }
         call.respondSignInForm(q, HttpStatusCode.OK)
     }
 
     post("/oauth2/auth") {
         val form = call.receiveParameters()
-        if (form["redirect_uri"] == null) return@post call.respondText("missing redirect_uri", status = HttpStatusCode.BadRequest)
+        val redirect = call.registeredRedirect(form) ?: return@post
         val account = signIn.checkPassword(form["username"].orEmpty(), form["password"].orEmpty())
         if (account == null) return@post call.respondSignInForm(form, HttpStatusCode.Unauthorized)
-        call.redirectWithCode(signIn, account, form)
+        call.redirectWithCode(signIn, account, redirect, form)
     }
 
     post("/oauth2/token") {
@@ -141,11 +147,17 @@ private fun ApplicationCall.sessionAccount(signIn: SignInService): String? = bea
 private suspend fun ApplicationCall.respondInvalidSession() =
     respond(HttpStatusCode.Unauthorized, buildJsonObject { put("error", "invalid session") })
 
-private suspend fun ApplicationCall.redirectWithCode(signIn: SignInService, account: String, request: Parameters) {
-    val redirect = request["redirect_uri"]!!
+private suspend fun ApplicationCall.registeredRedirect(request: Parameters): String? {
+    val redirect = request["redirect_uri"]
+    if (redirect in REGISTERED_REDIRECTS) return redirect
+    respondText("redirect_uri is not registered", status = HttpStatusCode.BadRequest)
+    return null
+}
+
+private suspend fun ApplicationCall.redirectWithCode(signIn: SignInService, account: String, redirect: String, request: Parameters) {
     val code = signIn.issueCode(account, request["nonce"], request["code_challenge"])
     val state = request["state"]?.let { "&state=" + it.encodeURLParameter() }.orEmpty()
-    respondRedirect(redirect + (if ('?' in redirect) "&" else "?") + "code=" + code + state)
+    respondRedirect(redirect + "?code=" + code + state)
 }
 
 private suspend fun ApplicationCall.respondSignInForm(request: Parameters, status: HttpStatusCode) {
